@@ -23,6 +23,12 @@ const returnReason = 'Please include a link to the revised message.';
 const revisedEvidence = 'https://example.org/submissions/welcome';
 const approvalReason = 'I checked the revised message and its link.';
 
+// A fixture change should trigger the same refresh as returning to the tab.
+// Each caller waits for the resulting UI, independently of the polling interval.
+async function refreshOnFocus(page) {
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+}
+
 async function serveOfficeBuild(page) {
   const staticRoot = new URL('../web/dist/', import.meta.url);
   const index = await readFile(new URL('index.html', staticRoot), 'utf8');
@@ -114,7 +120,7 @@ test('a named roster agent appears without a job and returns to the desk after i
   const nova = page.locator('.avatar-name:visible').filter({hasText:'Nova'});
   assert.equal(await nova.count(), 1);
   deskAgents.push({role:'developer',position:1000001,name:'Atlas'});
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshOnFocus(page);
   await page.locator('.avatar-name').filter({hasText:'Atlas'}).waitFor({timeout:4000});
   assert.equal(await page.locator('[data-desk-kind="employee"]').count(),6);
   await page.getByRole('button',{name:'Shared agent desk',exact:true}).waitFor();
@@ -170,7 +176,7 @@ test('an employee sees agent status and loses an open text delivery when access 
   await dialog.getByRole('button', {name:'Open delivery'}).click();
   await dialog.getByText('Welcome aboard').waitFor();
   job.canReadDetail = false;
-  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshOnFocus(page);
   await dialog.waitFor({state:'hidden'});
   assert.equal(await page.getByText('Welcome aboard').count(), 0);
   assert.equal(await page.getByText('Shared text jobs').count(), 0);
@@ -186,6 +192,7 @@ test('the project worktable sends a brief to the manager and reviews a selected 
   const page = await browser.newPage({ baseURL:'https://office.test' });
   await serveOfficeBuild(page);
   const owner = { id:1, name:ownerName, role:'owner' };
+  await page.clock.install();
   let result;
   let delegatedJobs = [];
   let tableSeats = [];
@@ -265,12 +272,17 @@ test('the project worktable sends a brief to the manager and reviews a selected 
   await jobs.getByText('Working', { exact:true }).first().waitFor();
   await jobs.getByRole('button', { name:'Close', exact:true }).click();
   await page.getByRole('button', { name:'Close board' }).click();
+  // Freeze the brief arrival phase so a slow frame cannot skip it.
+  await pauseTripClock(page);
   delegatedJobs = [{ id:10, name:'Worker model', rosterRole:'developer', status:'running', parentJobId:9,
     caller:{ kind:'agent', id:9 }, sourceFile:'src/grouping.js',
     pluginName:'Graphify', pluginIcon:'G', createdAt:new Date().toISOString() }];
+  await refreshOnFocus(page);
   const worker = page.locator('[data-agent-job="10"]');
   await worker.and(page.locator('[data-agent-phase="entering"]')).waitFor({ timeout:10000 });
+  await page.clock.fastForward(3700);
   await worker.and(page.locator('[data-agent-phase="working"]')).waitFor({ timeout:10000 });
+  await page.clock.resume();
   assert.equal(await worker.textContent(), 'Worker model · G · Graphify');
   await worker.click();
   const activity = page.getByRole('dialog');
@@ -284,22 +296,26 @@ test('the project worktable sends a brief to the manager and reviews a selected 
   }));
   delegatedJobs.push({ id:16, parentJobId:10, name:'Review tester', rosterRole:'tester', status:'running',
     caller:{ kind:'agent', id:10 }, createdAt:new Date().toISOString() });
+  await refreshOnFocus(page);
   await activity.getByRole('button', { name:'Subtask · Review tester · Working' }).click();
   await activity.getByText('Check the final group for the developer.', { exact:true }).waitFor();
   await activity.getByRole('button', { name:'Close', exact:true }).click();
   delegatedJobs[1] = { ...delegatedJobs[1], status:'delivered', finishedAt:new Date().toISOString() };
   await worker.click();
   await activity.getByRole('button', { name:'Task details' }).click();
+  await refreshOnFocus(page);
   await activity.getByRole('button', { name:'Subtask · Review tester · Delivered' }).waitFor();
   delegatedJobs[0] = { ...delegatedJobs[0], status:'handed_off', nextJobId:14, finishedAt:new Date().toISOString() };
   delegatedJobs.push({ id:14, name:'Tester <b>model</b>', rosterRole:'tester', status:'running', previousJobId:10,
     caller:{ kind:'agent', id:10 }, sourceFile:'src/grouping.js', createdAt:new Date().toISOString() });
+  await refreshOnFocus(page);
   await activity.getByText('Handed off', { exact:true }).waitFor({ timeout:10000 });
   await activity.getByText('Check whether the current file appends the final group.', { exact:true }).waitFor();
   await activity.getByRole('button', { name:'Open task: Tester <b>model</b>' }).click();
   await activity.getByRole('heading', { name:'Tester <b>model</b>' }).waitFor();
   await activity.getByText('Verify the final group independently.', { exact:true }).waitFor();
   delegatedJobs[2] = { ...delegatedJobs[2], status:'delivered', finishedAt:new Date().toISOString() };
+  await refreshOnFocus(page);
   await activity.getByText('Delivered', { exact:true }).waitFor({ timeout:10000 });
   await activity.getByRole('button', { name:'Open delivery' }).click();
   await activity.getByText('The current file appends the final group.', { exact:true }).waitFor();
@@ -310,6 +326,7 @@ test('the project worktable sends a brief to the manager and reviews a selected 
   await jobs.getByRole('button', { name:'Working' }).click();
   result = { job:{ ...result.job, status:'delivered', recipient:{ kind:'human', id:1 },
     finishedAt:new Date().toISOString() }, deliverable:'The welcome guide is ready.' };
+  await refreshOnFocus(page);
   await jobs.getByText('The welcome guide is ready.', { exact:true }).waitFor({ timeout:10000 });
   await jobs.getByRole('button', { name:'Find GitHub repositories' }).click();
   await jobs.getByLabel('GitHub repository').selectOption({ label:'sample/tools' });
@@ -485,9 +502,9 @@ async function addEmployee(owner, name, email, password) {
   await owner.keyboard.press('Escape');
 }
 
-// Hold the UI request while a second submission wins the same task version.
+// Hold the UI request while a competing write wins, then check both real responses.
 // Send it through Chrome, independent of the idle Playwright login connection.
-async function submitWithConflict(page, endpoint, button, expectConflict) {
+async function postWithConflict(page, endpoint, button, expectConflict) {
   const pending = Promise.withResolvers();
   await page.route(endpoint, pending.resolve, { times: 1 });
   await button.click();
@@ -499,10 +516,10 @@ async function submitWithConflict(page, endpoint, button, expectConflict) {
     });
     return response.status;
   }, { url: original.url(), body: original.postData() });
-  assert.equal(status, 200, 'the competing submission succeeds');
+  assert.equal(status, 200, 'the competing write succeeds');
   expectConflict(original.url());
   await route.continue();
-  assert.equal((await original.response())?.status(), 409, 'the stale submission conflicts');
+  assert.equal((await original.response())?.status(), 409, 'the duplicate or stale write conflicts');
 }
 
 async function expectStatus(page, status) {
@@ -543,16 +560,18 @@ async function expectHistoryAfterReload(page, language) {
 }
 
 // Several sessions render the office in software on hosted runners. Keep each action bounded separately.
-async function officeSessions(t) {
+async function officeSessions(t, { webgl = false } = {}) {
   const browser = await chromium.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+    // Use the application's software renderer for functional tests. Keep real
+    // WebGL contexts for pixel, context lifecycle and recovery checks.
+    args: webgl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-webgl'],
   });
   t.after(() => browser.close());
   const errors = [];
   let expectedConflict, revokedProject;
   async function newPage(locale) {
-    const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 1000 }, locale });
+    const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 1000 }, locale, reducedMotion: 'reduce' });
     const page = await context.newPage();
     page.setDefaultTimeout(15_000);
     await page.addInitScript(() => {
@@ -615,8 +634,10 @@ async function officeSessions(t) {
 
 const team = ['Sam', 'Casey', 'Morgan Lee', 'Jo', 'Riley'];
 
-async function staffedOffice(t, { approved = false, colleagues = 0, trackPickup = false } = {}) {
-  const sessions = await officeSessions(t);
+async function seedOffice(t, {
+  approved = false, assignedTitle, colleagues = 0, trackPickup = false, webgl = false,
+} = {}) {
+  const sessions = await officeSessions(t, { webgl });
   const { newPage, password, suffix, employeeUser } = sessions;
   const owner = await newPage('en-US');
   const employee = await newPage('tr-TR');
@@ -633,21 +654,34 @@ async function staffedOffice(t, { approved = false, colleagues = 0, trackPickup 
   for (const [index, name] of team.slice(0, colleagues).entries()) {
     await post(owner, 'members', { name, email:'employee' + index + '_' + suffix + '@example.org', password });
   }
-  if (approved) {
-    const { id } = await post(owner, 'tasks', { title, description, assigneeId, dueDate:'2027-01-15' });
-    await post(employee, `tasks/${id}/submit`, { version:0, evidence:revisedEvidence });
-    await post(owner, `tasks/${id}/review`, { version:1, decision:'approve', reason:approvalReason });
+  if (approved || assignedTitle) {
+    const { id } = await post(owner, 'tasks', {
+      title: assignedTitle ?? title, description, assigneeId, dueDate:'2027-01-15',
+      initialPoints:5, scoreReason:'Draft plus review',
+    });
+    if (approved) {
+      await post(employee, `tasks/${id}/submit`, { version:0, evidence:revisedEvidence });
+      await post(owner, `tasks/${id}/review`, { version:1, decision:'approve', reason:approvalReason });
+    }
   }
   await employee.addInitScript(() => localStorage.setItem('artificial-company.language', 'tr'));
   if (trackPickup) await installTripClock(employee);
-  await Promise.all([owner.goto('/'), employee.goto('/')]);
-  await Promise.all([employeeDesk(owner).waitFor(), employeeDesk(employee).waitFor()]);
   return { ...sessions, owner, employee, office:owner.locator('.office-panel'), employeeOffice:employee.locator('.office-panel'),
     ownerDialog:owner.getByRole('dialog'), employeeDialog:employee.getByRole('dialog') };
 }
 
-test('registration and language settings work across sessions', { timeout: 90_000 }, async t => {
-  const { newSession, suffix, password, employeeUser } = await officeSessions(t);
+async function staffedOffice(t, { ownerOnly = false, ...options } = {}) {
+  const office = await seedOffice(t, options);
+  const pages = ownerOnly ? [office.owner] : [office.owner, office.employee];
+  await Promise.all(pages.map(async page => {
+    await page.goto('/');
+    await employeeDesk(page).waitFor();
+  }));
+  return office;
+}
+
+test('registration and adding an employee update the office and its avatars', { timeout: 90_000 }, async t => {
+  const { newSession, suffix, password, employeeUser } = await officeSessions(t, { webgl:true });
   const owner = await newSession('tr-TR');
   const auth = owner.locator('form');
   await owner.getByRole('group').getByRole('button', { name: 'Create a company', exact: true }).waitFor();
@@ -706,7 +740,10 @@ test('registration and language settings work across sessions', { timeout: 90_00
   assert.ok(resting !== attentive, 'The employee avatar must change pose when its desk is hovered');
   await owner.mouse.move(4, 4);
   await owner.screenshot({ path: join(screenshotDir, 'office-team.png'), fullPage: true });
+});
 
+test('employee sign-in errors and language settings survive session changes', { timeout: 60_000 }, async t => {
+  const { newSession, employeeUser, password } = await seedOffice(t);
   const employee = await newSession('en-US');
   await employee.getByRole('group').getByRole('button', { name: 'Sign in', exact: true }).click();
   await employee.locator('form').getByRole('button', { name: 'Sign in', exact: true }).waitFor();
@@ -751,7 +788,7 @@ test('registration and language settings work across sessions', { timeout: 90_00
 
 test('an uncached avatar pose falls back to software and recovers after WebGL context loss', { timeout: 45_000 }, async t => {
   // A fresh page keeps the attentive owner pose out of the WebGL sprite cache.
-  const { owner, office } = await staffedOffice(t);
+  const { owner, office } = await staffedOffice(t, { webgl:true, ownerOnly:true });
   await owner.bringToFront();
   await showOffice(owner);
   const ownerDesk = office.getByRole('button', { name: ownerName + ' · Company owner', exact: true });
@@ -802,9 +839,9 @@ async function checkPickup(page, name, count, trigger) {
   await page.clock.resume();
 }
 
-test('both desks follow a task through a submission conflict, revision and approval', { timeout: 100_000 }, async t => {
-  const { owner, employee, office, ownerDialog, employeeDialog, expectConflict } =
-    await staffedOffice(t, { trackPickup:true });
+test('assigning a task preserves employee keyboard focus and the WebGL context', { timeout: 60_000 }, async t => {
+  const { owner, employee, ownerDialog } = await staffedOffice(t, { webgl:true });
+  await employee.bringToFront();
   const employeeWebGL = await employee.evaluateHandle(() => window.officeWebGLContext);
   await employeeDesk(employee).focus();
   await assignTask(owner, title, employeeName);
@@ -819,7 +856,12 @@ test('both desks follow a task through a submission conflict, revision and appro
   await taskButton(owner).click();
   await expectStatus(owner, 'Assigned');
   await ownerDialog.getByRole('button', { name: 'Close', exact: true }).click();
-  await showOffice(owner);
+});
+
+test('both desks follow a task through a submission conflict, revision and approval', { timeout: 100_000 }, async t => {
+  const { owner, employee, office, ownerDialog, employeeDialog, expectConflict } =
+    await staffedOffice(t, { assignedTitle:title, trackPickup:true });
+  await owner.bringToFront();
   const ownerTable = office.getByRole('button', { name: 'Company owner desk', exact: true });
   const layout = ownerDialog.getByRole('combobox', { name: 'Weekly manager seats', exact: true });
   await employeeDesk(owner).click();
@@ -851,7 +893,7 @@ test('both desks follow a task through a submission conflict, revision and appro
   await employeeDialog.getByLabel('Teslim kanıtı', { exact: true }).fill(initialEvidence);
   await employeeDialog.getByRole('combobox', { name: 'Dil', exact: true }).selectOption('en');
   assert.equal(await employeeDialog.getByLabel('Submission evidence', { exact: true }).inputValue(), initialEvidence);
-  await submitWithConflict(employee, '**/api/tasks/*/submit',
+  await postWithConflict(employee, '**/api/tasks/*/submit',
     employeeDialog.getByRole('button', { name: 'Submit work', exact: true }), expectConflict);
   await expectStatus(employee, 'In review');
   const conflict = employeeDialog.locator('.task-detail > [role="alert"]');
@@ -881,6 +923,7 @@ test('both desks follow a task through a submission conflict, revision and appro
   await expectStatus(owner, 'Changes requested');
 
   await employee.bringToFront();
+  await refreshOnFocus(employee);
   await expectStatus(employee, 'Geri gönderildi');
   await employeeDialog.getByText(returnReason, { exact: true }).waitFor();
   await employeeDialog.getByLabel('Teslim kanıtı', { exact: true }).fill(revisedEvidence);
@@ -888,6 +931,7 @@ test('both desks follow a task through a submission conflict, revision and appro
   await expectStatus(employee, 'İncelemede');
 
   await owner.bringToFront();
+  await refreshOnFocus(owner);
   await ownerDialog.getByRole('link', { name: revisedEvidence }).waitFor();
   await ownerDialog.getByLabel('Review notes', { exact: true }).fill(approvalReason);
   await ownerDialog.getByRole('button', { name: 'Approve', exact: true }).click();
@@ -909,7 +953,7 @@ test('both desks follow a task through a submission conflict, revision and appro
 });
 
 test('adding employees updates the seat count and accessible label after each hire', { timeout: 90_000 }, async t => {
-  const { owner, office, suffix, password } = await staffedOffice(t);
+  const { owner, office, suffix, password } = await staffedOffice(t, { ownerOnly:true });
   await owner.bringToFront();
   for (const [index, name] of team.entries()) {
     await addEmployee(owner, name, 'employee' + index + '_' + suffix + '@example.org', password);
@@ -954,9 +998,8 @@ test('an owner changes the shared seating layout for a full office', { timeout: 
   await ownerDialog.getByRole('button', { name: 'Close', exact: true }).click();
 });
 
-test('help offers, contribution points and appeals respect reviewer and coworker access', { timeout: 120_000 }, async t => {
-  const { owner, employee, office, employeeOffice, ownerDialog, employeeDialog, browser, newSession,
-    suffix, password, expectConflict } = await staffedOffice(t, { approved:true, colleagues:team.length });
+test('default reviewers and task visibility respect coworker access', { timeout: 90_000 }, async t => {
+  const { owner, employee, office, ownerDialog } = await staffedOffice(t, { approved:true, colleagues:1 });
   // Establish focus in the active window before testing its survival across updates.
   await employee.bringToFront();
   const ownDesk = employeeDesk(employee);
@@ -990,7 +1033,14 @@ test('help offers, contribution points and appeals respect reviewer and coworker
   assert.doesNotMatch(await colleagueDesk.getAttribute('aria-label'), /Atandı|Check the diagrams/);
   await openBoard(employee);
   assert.equal(await employee.getByRole('button', { name: /Check the diagrams/ }).count(), 0);
+});
 
+test('help offers bring both helpers to the desk and keep contribution details private', { timeout: 120_000 }, async t => {
+  const { owner, employee, employeeOffice, ownerDialog, employeeDialog, browser, newSession,
+    suffix, password, expectConflict } = await staffedOffice(t, {
+      assignedTitle:'Publish the guide', colleagues:team.length, webgl:true,
+    });
+  await openBoard(employee);
   await employee.getByRole('button', { name: /Publish the guide/ }).click();
   await employeeDialog.getByLabel('Hangi konuda yardıma ihtiyacınız var?').fill('Son metni gözden geçirebilir misiniz?');
   await employeeDialog.getByRole('button', { name: 'Yardım iste', exact: true }).click();
@@ -1009,12 +1059,8 @@ test('help offers, contribution points and appeals respect reviewer and coworker
   const helpState = await (await helper.request.get('/api/state')).json();
   const requestForGuide = helpState.helpRequests.find(request => request.requester === employeeName);
   const offersUrl = `${baseURL}/api/help/${requestForGuide.taskId}/offers`;
-  await helper.route(offersUrl, async route => {
-    assert.equal((await helper.request.post(offersUrl, { data: route.request().postDataJSON() })).ok(), true);
-    expectConflict(offersUrl);
-    await route.continue();
-  }, { times: 1 });
-  await helperDialog.getByRole('button', { name: 'Offer help', exact: true }).click();
+  await postWithConflict(helper, offersUrl,
+    helperDialog.getByRole('button', { name: 'Offer help', exact: true }), expectConflict);
   const offerError = helperDialog.getByRole('alert', { includeHidden: true });
   await offerError.filter({ hasText: 'This help action is unavailable.' }).waitFor();
   await helperDialog.getByRole('combobox', { name: 'Language', exact: true }).selectOption('tr');
@@ -1036,12 +1082,13 @@ test('help offers, contribution points and appeals respect reviewer and coworker
   await secondHelper.close();
 
   await employee.bringToFront();
+  await refreshOnFocus(employee);
   const secondAccept = employee.getByRole('listitem').filter({ hasText: secondOffer })
     .getByRole('button', { name: 'Teklifi kabul et', exact: true });
   await secondAccept.focus();
   const originalAccept = await secondAccept.elementHandle();
   assert.equal((await owner.request.post('/api/office/layout', { data: { managerDeskCount: 1 } })).ok(), true);
-  await employee.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshOnFocus(employee);
   await employee.waitForFunction(button => !button.isConnected, originalAccept);
   assert.equal(await secondAccept.evaluate(button => button === document.activeElement), true,
     'background refresh keeps keyboard focus on the same help offer');
@@ -1105,35 +1152,35 @@ test('help offers, contribution points and appeals respect reviewer and coworker
   await helper.getByText('Verified contribution · 3 points', { exact: true }).waitFor();
   assert.equal(await helper.getByText('Found two typos.', { exact: true }).count(), 0);
   assert.equal(await helper.getByText('Publish the guide', { exact: true }).count(), 0);
+});
+
+test('an employee requests a score review and sees a localized conflict on a duplicate appeal', { timeout: 60_000 }, async t => {
+  const { owner, employee, ownerDialog, employeeDialog, expectConflict } = await staffedOffice(t, { approved:true });
+  await openBoard(owner, 'performance');
   await employee.bringToFront();
-  await employeeDialog.getByRole('button', { name: 'Kapat', exact: true }).click();
   await openBoard(employee, 'performance');
   const scoreReview = employee.getByRole('article').filter({
-    has: employee.getByRole('heading', { name: 'Publish the guide', exact: true }),
+    has: employee.getByRole('heading', { name: title, exact: true }),
   });
   await scoreReview.getByRole('button', { name: 'Puan incelemesi iste', exact: true }).click();
   await employeeDialog.getByLabel('Puan gerekçesi', { exact: true }).fill('Ek düzenleme gerekti.');
   await employeeDialog.getByRole('button', { name: 'Puan incelemesi iste', exact: true }).click();
   await scoreReview.getByText('Ek düzenleme gerekti.', { exact: true }).waitFor();
   await owner.bringToFront();
+  await refreshOnFocus(owner);
   const ownerReview = owner.getByRole('article').filter({
-    has: owner.getByRole('heading', { name: 'Publish the guide', exact: true }),
+    has: owner.getByRole('heading', { name: title, exact: true }),
   });
   await ownerReview.getByRole('button', { name: 'Decide score review', exact: true }).click();
   await fillFields(ownerDialog, { 'Corrected points': '6', 'Scoring rationale': 'Additional editing confirmed.' });
   await ownerDialog.getByRole('button', { name: 'Decide score review', exact: true }).click();
   await ownerReview.getByText('Additional editing confirmed.', { exact: true }).waitFor();
   await employee.bringToFront();
+  await refreshOnFocus(employee);
   await scoreReview.getByRole('button', { name: 'Karara itiraz et', exact: true }).click();
   await employeeDialog.getByLabel('Puan gerekçesi', { exact: true }).fill('Son kontroller de hesaba katılsın.');
-  await employee.route('**/api/score-reviews/*/appeal', async route => {
-    const request = route.request();
-    const competingAppeal = await employee.request.post(request.url(), { data: request.postDataJSON() });
-    assert.equal(competingAppeal.ok(), true);
-    expectConflict(request.url());
-    await route.continue();
-  }, { times: 1 });
-  await employeeDialog.getByRole('button', { name: 'Karara itiraz et', exact: true }).click();
+  await postWithConflict(employee, '**/api/score-reviews/*/appeal',
+    employeeDialog.getByRole('button', { name: 'Karara itiraz et', exact: true }), expectConflict);
   const appealError = employeeDialog.getByRole('alert', { includeHidden: true });
   await appealError.filter({ hasText: 'Bu puan işlemi şu anda kullanılamıyor.' }).waitFor();
   await employeeDialog.getByRole('combobox', { name: 'Dil', exact: true }).selectOption('en');
@@ -1179,6 +1226,7 @@ test('agent permissions, saved drafts and submission conflicts survive refreshes
   await ownerDialog.getByRole('button', { name:'Approve', exact:true }).click();
   await request.getByText('Approve the local agent trial.', { exact:false }).waitFor();
   await employee.bringToFront();
+  await refreshOnFocus(employee);
   await draftAgent.waitFor();
   assert.equal(await draftAgent.getByRole('option').count(), 1,
     'an approved agent appears in the task dialog that was already open');
@@ -1188,6 +1236,7 @@ test('agent permissions, saved drafts and submission conflicts survive refreshes
     data: { name: 'İkinci özet yardımcısı', clientKey: randomUUID() },
   });
   assert.equal(secondAgent.ok(), true);
+  await refreshOnFocus(employee);
   await draftAgent.getByRole('option', { name: 'İkinci özet yardımcısı', exact: true })
     .waitFor({ state: 'attached' });
   assert.equal(await draftAgent.evaluate(select => select === document.activeElement), true,
@@ -1198,6 +1247,7 @@ test('agent permissions, saved drafts and submission conflicts survive refreshes
     data: { name: 'Üçüncü özet yardımcısı', clientKey: randomUUID() },
   });
   assert.equal(thirdAgent.ok(), true);
+  await refreshOnFocus(employee);
   await draftAgent.getByRole('option', { name: 'Üçüncü özet yardımcısı', exact: true })
     .waitFor({ state: 'attached' });
   assert.equal(await createDraft.evaluate(button => button === document.activeElement), true,
@@ -1236,6 +1286,7 @@ test('agent permissions, saved drafts and submission conflicts survive refreshes
     data: { name: 'Özet yardımcısı', clientKey: randomUUID() },
   });
   assert.equal(sameNameAgent.ok(), true);
+  await refreshOnFocus(employee);
   const matchingAgents = draftAgent.getByRole('option', { name: /^Özet yardımcısı/ });
   await matchingAgents.nth(1).waitFor({ state: 'attached' });
   const agentLabels = await matchingAgents.allTextContents();
@@ -1259,6 +1310,7 @@ test('agent permissions, saved drafts and submission conflicts survive refreshes
     data: { name: collidingName, clientKey: randomUUID() },
   });
   assert.equal(collisionAgent.ok(), true);
+  await refreshOnFocus(employee);
   await matchingAgents.nth(2).waitFor({ state: 'attached' });
   assert.equal(new Set(await matchingAgents.allTextContents()).size, 3,
     'an agent name may contain the same suffix as a generated label');
@@ -1279,6 +1331,7 @@ test('agent permissions, saved drafts and submission conflicts survive refreshes
   assert.equal((await owner.request.post(revisionPath + '/review', {
     data: { version: 1, decision: 'return', reason: 'Add a link' },
   })).ok(), true);
+  await refreshOnFocus(employee);
   await employee.getByRole('button', { name: new RegExp(revisionTitle) }).click();
   await employeeDialog.locator('.detail-meta').getByText('Geri gönderildi', { exact: true }).waitFor();
   const revisionEvidence = employeeDialog.getByLabel('Teslim kanıtı', { exact: true });
@@ -1296,6 +1349,7 @@ test('agent permissions, saved drafts and submission conflicts survive refreshes
   assert.equal((await employee.request.post(`${baseURL}/api/agent-requests`, {
     data: { name: newAgentName, clientKey: randomUUID() },
   })).ok(), true);
+  await refreshOnFocus(employee);
   await draftAgent.getByRole('option', { name: newAgentName, exact: true }).waitFor({ state: 'attached' });
   assert.equal(await dialogLanguage.evaluate(select => select === document.activeElement), true,
     'refreshing the task card keeps keyboard focus on its language selector');
@@ -1308,7 +1362,7 @@ test('agent permissions, saved drafts and submission conflicts survive refreshes
   assert.equal(await employeeDialog.locator('form[data-form="submit"] [role="alert"]').isVisible(), false,
     'a changed agent list alone does not warn that the task changed');
 
-  await submitWithConflict(employee, revisionPath + '/submit',
+  await postWithConflict(employee, revisionPath + '/submit',
     employeeDialog.getByRole('button', { name: 'Teslim et', exact: true }), expectConflict);
   await conflict.waitFor();
   const closeTask = employeeDialog.getByRole('button', { name: 'Kapat', exact: true });
@@ -1317,6 +1371,7 @@ test('agent permissions, saved drafts and submission conflicts survive refreshes
   assert.equal((await employee.request.post(`${baseURL}/api/agent-requests`, {
     data: { name: latestAgentName, clientKey: randomUUID() },
   })).ok(), true);
+  await refreshOnFocus(employee);
   await draftAgent.getByRole('option', { name: latestAgentName, exact: true }).waitFor({ state: 'attached' });
   assert.equal(await conflict.isVisible(), true, 'an agent list refresh keeps the submission conflict visible');
   assert.equal(await closeTask.evaluate(button => button === document.activeElement), true,
@@ -1326,7 +1381,7 @@ test('agent permissions, saved drafts and submission conflicts survive refreshes
 });
 
 test('weekly reviewers can publish office changes only during their own term', { timeout: 60_000 }, async t => {
-  const { employee, employeeOffice, employeeDialog } = await staffedOffice(t, { approved:true, colleagues:1 });
+  const { employee, employeeOffice, employeeDialog } = await seedOffice(t, { approved:true, colleagues:1 });
   const draftAgent = employeeDialog.getByRole('combobox', { name: 'Taslağı hazırlayacak ajan' });
   let activeTerm = true;
   let startsAt = '2026-11-23T00:00:00+03:00';
@@ -1346,7 +1401,7 @@ test('weekly reviewers can publish office changes only during their own term', {
     }
     await route.fulfill({ response, json: snapshot });
   });
-  await employee.reload();
+  await employee.goto('/');
   await openBoard(employee);
   await employee.getByRole('button', { name: new RegExp(taskForWeeklyReview) }).click();
   await employeeDialog.getByRole('button', { name: 'Onayla', exact: true }).waitFor();
@@ -1360,7 +1415,7 @@ test('weekly reviewers can publish office changes only during their own term', {
   await preset.selectOption('garden');
   await preset.focus();
   sharedPreset = 'evening';
-  await employee.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshOnFocus(employee);
   await employeeOffice.locator('[data-office-preset="evening"]').waitFor();
   assert.equal(await preset.inputValue(), 'garden');
   assert.equal(await preset.evaluate(select => select === document.activeElement), true);
@@ -1368,7 +1423,7 @@ test('weekly reviewers can publish office changes only during their own term', {
   const publish = employeeDialog.locator('.appearance-form button[type="submit"]');
   await publish.focus();
   sharedPreset = 'garden';
-  await employee.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshOnFocus(employee);
   await employeeOffice.locator('[data-office-preset="garden"]').waitFor();
   assert.equal(await publish.evaluate(button => button === document.activeElement), true,
     'the publish button keeps focus during the same weekly term');
@@ -1385,18 +1440,18 @@ test('weekly reviewers can publish office changes only during their own term', {
 
   startsAt = '2026-11-30T00:00:00+03:00';
   sharedPreset = 'classic';
-  await employee.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshOnFocus(employee);
   await employeeOffice.locator('[data-office-preset="classic"]').waitFor();
   assert.equal(await preset.inputValue(), 'classic');
 
   activeTerm = false;
-  await employee.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshOnFocus(employee);
   await preset.waitFor({ state: 'detached' });
   await appearanceAction.waitFor({ state: 'detached' });
 });
 
 test('the square desk keeps the company team after a save, reload and switch to an empty project', { timeout: 60_000 }, async t => {
-  const { owner, ownerDialog } = await staffedOffice(t);
+  const { owner, ownerDialog } = await staffedOffice(t, { ownerOnly:true });
   await owner.route('**/api/company/codex-cli/status', route => route.fulfill({ json:{ status:'ready' } }));
   const desk = owner.getByRole('button', {name:'Shared agent desk', exact:true});
   const names = owner.locator('.office-miniature .avatar-name:visible').filter({hasText:/^codex-/});
@@ -1475,7 +1530,7 @@ test('the owner grants and revokes access to text jobs in the selected project',
   await ownerDialog.locator('select[name="rosterProject"]').selectOption({label:'Other office'});
   await revoke.click();
   await grant.waitFor();
-  await employee.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshOnFocus(employee);
   await shared.waitFor({state:'detached'});
 });
 
@@ -1508,7 +1563,7 @@ test('a worktable pickup carries two files together and leaves a colleague’s f
   const stack = owner.locator('.office-miniature');
   await stack.waitFor();
   await assign('First pickup', 'Can');
-  await owner.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshOnFocus(owner);
   await owner.locator('[data-desk-kind="owner"][data-carrying-files="1"]').waitFor();
   await owner.clock.fastForward(2600);
   await assign('Second pickup', 'Can');
@@ -1536,7 +1591,7 @@ test('a worktable pickup carries two files together and leaves a colleague’s f
     worker.getByRole('button', { name:'Close board', exact:true }).click());
   await checkPickup(owner, 'Can', 2, async () => {
     await owner.bringToFront();
-    await owner.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await refreshOnFocus(owner);
   });
   await stack.and(owner.locator('[data-waiting-files="1"]')).waitFor();
   await assign('Resume after closing', 'Can');
