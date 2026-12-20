@@ -8,7 +8,7 @@ For a bug report, describe one office action, the roles involved, the expected r
 2. Fork the project and create a branch from `main`. Follow the [Windows setup](README.md#run-on-windows). Install Chrome for browser tests.
 3. Run `npm.cmd run secrets:install` on Windows x64, then `npm.cmd ci --ignore-scripts`. Reinstall the hooks when they change. Keep local data, credentials and backups outside the checkout.
 4. Add a test for behavior changes. Keep both interface languages in sync. Exercise each affected role when changing permissions.
-5. Choose [local checks based on risk](AGENTS.md#verify-the-result). Run `npm.cmd run verify` for database, permission or broad changes and before pushing to GitHub. Reuse a passing full run if the code, tests and configuration are unchanged. For changes to the scanner or hooks, run `npm.cmd run test:secrets` as well.
+5. Choose [local checks based on risk](AGENTS.md#verify-the-result). Run `npm.cmd run verify` for database, permission or broad changes and before pushing to GitHub. Reuse a passing full run if the code, tests, configuration and environment are unchanged. For changes to the scanner or hooks, run `npm.cmd run test:secrets` as well.
 6. Review `git status --short` and `git diff --cached`, then run `npm.cmd run secrets:check` before committing. Inspect every outgoing commit and any media manually.
 
 ## Open a pull request

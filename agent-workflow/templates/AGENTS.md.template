@@ -1,0 +1,6 @@
+# Private project notes
+
+- Treat everything in this directory as confidential. Get explicit approval before sharing any content in the main repository, issues, pull requests or external services.
+- Never store real credentials, keys, passwords or session data.
+- Get explicit approval before changing visibility or access. Push only the approved revision to the approved destination.
+- If you started in this folder and have access, follow the shared rules in `../{{PROJECT}}/AGENTS.md`. Load each guide only once. If the main repository is unavailable, report the gap and keep these privacy rules in effect.
