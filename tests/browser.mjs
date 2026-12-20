@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { chromium } from 'playwright-core';
+import { testContext, testPage } from './chrome.mjs';
 import { projectColor } from '../web/office-layout.mjs';
 
 const baseURL = process.env.AC_TEST_URL || 'http://127.0.0.1:18081';
@@ -37,10 +37,7 @@ async function serveOfficeBuild(page) {
 }
 
 test('agent and shared table names stay separate and leave the square desk clickable', async t => {
-  const browser = await chromium.launch(process.env.CHROME_PATH
-    ? { executablePath:process.env.CHROME_PATH } : { channel:'chrome' });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ baseURL:'https://office.test', reducedMotion:'reduce' });
+  const page = await testPage(t, { baseURL:'https://office.test', reducedMotion:'reduce' });
   await serveOfficeBuild(page);
   const user = {id:1, name:'Ada', role:'owner'};
   const colleague = {id:2, name:'Ece', role:'employee'};
@@ -89,10 +86,7 @@ test('agent and shared table names stay separate and leave the square desk click
 });
 
 test('a named roster agent appears without a job and returns to the desk after its robot leaves', async t => {
-  const browser = await chromium.launch(process.env.CHROME_PATH
-    ? { executablePath:process.env.CHROME_PATH } : { channel:'chrome' });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ baseURL:'https://office.test', viewport:{width:1100,height:700}, reducedMotion:'reduce' });
+  const page = await testPage(t, { baseURL:'https://office.test', viewport:{width:1100,height:700}, reducedMotion:'reduce' });
   await serveOfficeBuild(page);
   const now = Date.now();
   await page.clock.install({time:now});
@@ -130,10 +124,7 @@ test('a named roster agent appears without a job and returns to the desk after i
 });
 
 test('an employee sees agent status and loses an open text delivery when access is revoked', async t => {
-  const browser = await chromium.launch(process.env.CHROME_PATH
-    ? { executablePath:process.env.CHROME_PATH } : { channel:'chrome' });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ baseURL:'https://office.test', reducedMotion:'reduce' });
+  const page = await testPage(t, { baseURL:'https://office.test', reducedMotion:'reduce' });
   await serveOfficeBuild(page);
   const owner = { id:1, name:ownerName, role:'owner' };
   const employee = { id:2, name:employeeName, role:'employee' };
@@ -178,10 +169,7 @@ test('an employee sees agent status and loses an open text delivery when access 
 });
 
 test('the project worktable sends a brief to the manager and reviews a selected GitHub repository', async t => {
-  const browser = await chromium.launch(process.env.CHROME_PATH
-    ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ baseURL:'https://office.test' });
+  const page = await testPage(t, { baseURL:'https://office.test' });
   await serveOfficeBuild(page);
   const owner = { id:1, name:ownerName, role:'owner' };
   await page.clock.install();
@@ -338,25 +326,17 @@ test('the project worktable sends a brief to the manager and reviews a selected 
 });
 
 test('a selected reviewer sees a submitted task and sends it back to its author', async t => {
-  const browser = await chromium.launch(process.env.CHROME_PATH
-    ? { executablePath:process.env.CHROME_PATH } : { channel:'chrome' });
-  t.after(() => browser.close());
-  const page = await browser.newPage({baseURL, reducedMotion:'reduce'});
+  const page = await testPage(t, { baseURL, reducedMotion:'reduce' });
   page.setDefaultTimeout(10000);
   const password = randomUUID();
   const email = name => name + '+' + password + '@example.org';
-  async function post(path, data) {
-    const response = await page.request.post('/api/' + path, {data});
-    assert.ok(response.ok(), path);
-    return response.json();
-  }
-  await post('register', {company:'Demo', project:'Alpha', name:'Owner', email:email('owner'), password});
-  const can = await post('members', {name:'Can', email:email('can'), password});
-  const ece = await post('members', {name:'Ece', email:email('ece'), password});
-  const task = await post('tasks', {title:'Review the draft', assigneeId:can.id, reviewerId:ece.id, dueDate:'2027-01-01'});
-  await post('login', {email:email('can'), password});
-  await post('tasks/' + task.id + '/submit', {evidence:'Ready for Ece', version:0});
-  await post('login', {email:email('ece'), password});
+  await post(page, 'register', {company:'Demo', project:'Alpha', name:'Owner', email:email('owner'), password});
+  const can = await post(page, 'members', {name:'Can', email:email('can'), password});
+  const ece = await post(page, 'members', {name:'Ece', email:email('ece'), password});
+  const task = await post(page, 'tasks', {title:'Review the draft', assigneeId:can.id, reviewerId:ece.id, dueDate:'2027-01-01'});
+  await post(page, 'login', {email:email('can'), password});
+  await post(page, 'tasks/' + task.id + '/submit', {evidence:'Ready for Ece', version:0});
+  await post(page, 'login', {email:email('ece'), password});
   await page.goto('/');
   await page.getByRole('button', {name:'Shared worktable', exact:true}).click();
   await page.getByRole('button', {name:/Review the draft/}).click();
@@ -366,17 +346,14 @@ test('a selected reviewer sees a submitted task and sends it back to its author'
   await dialog.getByLabel('Review notes').fill('Please add the date');
   await dialog.getByRole('button', {name:'Request changes'}).click();
   await dialog.waitFor({state:'hidden'});
-  await post('login', {email:email('can'), password});
+  await post(page, 'login', {email:email('can'), password});
   const updated = await (await page.request.get('/api/tasks/' + task.id)).json();
   assert.equal(updated.status, 'returned');
   assert.equal(updated.history.at(-1).actor, 'Ece');
 });
 
 test('a new owner resumes company setup after signing in again', async t => {
-  const browser = await chromium.launch(process.env.CHROME_PATH
-    ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' });
-  t.after(() => browser.close());
-  const page = await browser.newPage({ baseURL });
+  const page = await testPage(t, { baseURL });
   const email = randomUUID() + '@example.org';
   const password = randomBytes(16).toString('hex');
   await page.goto('/');
@@ -553,18 +530,10 @@ async function expectHistoryAfterReload(page, language) {
 
 // Several sessions render the office in software on hosted runners. Keep each action bounded separately.
 async function officeSessions(t, { webgl = false } = {}) {
-  const browser = await chromium.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    // Use the application's software renderer for functional tests. Keep real
-    // WebGL contexts for pixel, context lifecycle and recovery checks.
-    args: webgl ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : ['--disable-webgl'],
-  });
-  t.after(() => browser.close());
   const errors = [];
   let expectedConflict, revokedProject;
   async function newPage(locale) {
-    const context = await browser.newContext({ baseURL, viewport: { width: 1440, height: 1000 }, locale, reducedMotion: 'reduce' });
-    const page = await context.newPage();
+    const page = await testPage(t, { baseURL, webgl, viewport: { width: 1440, height: 1000 }, locale, reducedMotion: 'reduce' });
     page.setDefaultTimeout(15_000);
     await page.addInitScript(() => {
       window.avatarDrawCalls = 0;
@@ -620,11 +589,24 @@ async function officeSessions(t, { webgl = false } = {}) {
   const employeeUser = 'ipek_' + suffix + '@example.org';
 
   t.after(() => assert.deepEqual(errors, []));
-  return { browser, newPage, newSession, suffix, password, employeeUser,
+  return { newPage, newSession, suffix, password, employeeUser,
     expectRevocation(id) { revokedProject = id; }, expectConflict(url) { expectedConflict = url; } };
 }
 
 const team = ['Sam', 'Casey', 'Morgan Lee', 'Jo', 'Riley'];
+
+async function post(page, path, data) {
+  const response = await page.request.post('/api/' + path, { data });
+  assert.equal(response.ok(), true, path + ' returned ' + response.status());
+  return response.json();
+}
+
+async function registerOffice(owner, password) {
+  // Use the legacy fixture without an external GitHub account.
+  await post(owner, 'register', {
+    company: 'Cedar Studio', project: projectName, name: ownerName, username: randomUUID(), password,
+  });
+}
 
 async function seedOffice(t, {
   approved = false, assignedTitle, colleagues = 0, trackPickup = false, webgl = false,
@@ -633,14 +615,7 @@ async function seedOffice(t, {
   const { newPage, password, suffix, employeeUser } = sessions;
   const owner = await newPage('en-US');
   const employee = await newPage('tr-TR');
-  async function post(page, path, data) {
-    const response = await page.request.post('/api/' + path, { data });
-    assert.equal(response.ok(), true, path + ' returned ' + response.status());
-    return response.json();
-  }
-  await post(owner, 'register', {
-    company:'Cedar Studio', project:projectName, name:ownerName, username:randomUUID(), password,
-  });
+  await registerOffice(owner, password);
   const { id:assigneeId } = await post(owner, 'members', { name:employeeName, email:employeeUser, password });
   await post(employee, 'login', { email:employeeUser, password });
   for (const [index, name] of team.slice(0, colleagues).entries()) {
@@ -672,17 +647,14 @@ async function staffedOffice(t, { ownerOnly = false, ...options } = {}) {
   return office;
 }
 
-test('registration and adding an employee update the office and its avatars', { timeout: 90_000 }, async t => {
-  const { newSession, suffix, password, employeeUser } = await officeSessions(t, { webgl:true });
+test('registration opens the office and closing each board tab restores focus to the worktable', async t => {
+  const { newSession, password } = await officeSessions(t);
   const owner = await newSession('tr-TR');
   const auth = owner.locator('form');
   await owner.getByRole('group').getByRole('button', { name: 'Create a company', exact: true }).waitFor();
   await auth.getByLabel('Company name', { exact: true }).waitFor();
   await auth.getByLabel('Email', { exact: true }).waitFor();
-  // Exercise the existing office against a legacy fixture without an external GitHub account.
-  assert.equal((await owner.request.post('/api/register', { data: {
-    company: 'Cedar Studio', project: projectName, name: ownerName, username: 'alex_' + suffix, password,
-  } })).ok(), true);
+  await registerOffice(owner, password);
   await owner.reload();
   const office = owner.locator('.office-panel');
   await office.waitFor();
@@ -711,6 +683,15 @@ test('registration and adding an employee update the office and its avatars', { 
   }
   await owner.getByRole('button', { name: 'Close board', exact: true }).click();
   await office.getByRole('button', { name: ownerName + ' · Company owner', exact: true }).waitFor();
+});
+
+test('adding an employee updates the office and its WebGL avatars', async t => {
+  const { newPage, password, employeeUser } = await officeSessions(t, { webgl:true });
+  const owner = await newPage('tr-TR');
+  await registerOffice(owner, password);
+  await owner.goto('/');
+  const office = owner.locator('.office-panel');
+  await office.and(owner.locator('[data-seat-count="1"]')).waitFor();
   const ownerOnlyProjectPixels = await projectColorPixels(owner);
 
   await addEmployee(owner, employeeName, employeeUser, password);
@@ -837,13 +818,20 @@ test('assigning a task preserves employee keyboard focus and the WebGL context',
   await focusedDesk.waitFor();
   await assignTask(owner, title, employeeName);
   await employee.bringToFront();
+  await refreshOnFocus(employee);
   await desk.locator('[data-status="assigned"]').waitFor();
   assert.equal(await employeeWebGL.evaluate(context => context === window.officeWebGLContext && !context.isContextLost()), true,
     'a task update keeps the active office WebGL context');
   await employeeWebGL.dispose();
   // A refresh replaces the button. Check focus on the current desk without refocusing it.
   await focusedDesk.waitFor();
+
+  // Leaving the office releases the renderer, unlike the in-place task refresh.
+  const ownerWebGL = await owner.evaluateHandle(() => window.officeWebGLContext);
+  assert.equal(await ownerWebGL.evaluate(context => context.isContextLost()), false);
   await openBoard(owner);
+  await owner.waitForFunction(context => context.isContextLost(), ownerWebGL);
+  await ownerWebGL.dispose();
   await taskButton(owner).click();
   await expectStatus(owner, 'Assigned');
   await ownerDialog.getByRole('button', { name: 'Close', exact: true }).click();
@@ -896,6 +884,7 @@ test('both desks follow a task through a submission conflict, revision and appro
   assert.equal(await conflict.isVisible(), true);
 
   await owner.bringToFront();
+  await refreshOnFocus(owner);
   await employeeDesk(owner).locator('[data-status="submitted"]').waitFor();
   assert.equal(await layout.evaluate(select => select === document.activeElement), true,
     'background task updates preserve keyboard focus on Manager desks');
@@ -994,6 +983,7 @@ test('default reviewers and task visibility respect coworker access', { timeout:
   await assignTask(owner, 'Check the diagrams', team[0]);
   await employeeDesk(owner, team[0]).locator('[data-status="assigned"]').waitFor();
   await employee.bringToFront();
+  await refreshOnFocus(employee);
   const ownDesk = employeeDesk(employee);
   await ownDesk.locator('[data-status="assigned"]').waitFor();
   const signals = ownDesk.locator('.desk-signal');
@@ -1010,9 +1000,9 @@ test('default reviewers and task visibility respect coworker access', { timeout:
 });
 
 test('help offers bring both helpers to the desk and keep contribution details private', { timeout: 120_000 }, async t => {
-  const { owner, employee, employeeOffice, ownerDialog, employeeDialog, browser, newSession,
+  const { owner, employee, employeeOffice, ownerDialog, employeeDialog, newPage,
     suffix, password, expectConflict } = await staffedOffice(t, {
-      assignedTitle:'Publish the guide', colleagues:team.length, webgl:true,
+      assignedTitle:'Publish the guide', colleagues:team.length,
     });
   await openBoard(employee);
   await employee.getByRole('button', { name: /Publish the guide/ }).click();
@@ -1021,11 +1011,9 @@ test('help offers bring both helpers to the desk and keep contribution details p
   await employee.getByRole('heading', { name: 'Yardımlaşma', exact: true }).waitFor();
   await employee.getByText('Son metni gözden geçirebilir misiniz?', { exact: true }).waitFor();
 
-  const helper = await newSession('en-US');
-  await helper.getByRole('group').getByRole('button', { name: 'Sign in', exact: true }).click();
-  const helperLogin = helper.locator('form');
-  await fillFields(helperLogin, { 'Email or username': 'employee0_' + suffix + '@example.org', Password: password });
-  await helperLogin.getByRole('button', { name: 'Sign in', exact: true }).click();
+  const helper = await newPage('en-US');
+  await post(helper, 'login', { email: 'employee0_' + suffix + '@example.org', password });
+  await helper.goto('/');
   await openBoard(helper, 'help');
   await helper.getByRole('button', { name: 'Offer help', exact: true }).click();
   const helperDialog = helper.getByRole('dialog');
@@ -1045,15 +1033,10 @@ test('help offers bring both helpers to the desk and keep contribution details p
   await helperDialog.getByRole('button', { name: 'Close', exact: true }).click();
   await helper.getByText('I can proofread the guide.', { exact: true }).waitFor();
 
-  const secondHelper = await browser.newContext({ baseURL });
-  assert.equal((await secondHelper.request.post('/api/login', {
-    data: { email: 'employee1_' + suffix + '@example.org', password },
-  })).ok(), true);
+  const secondHelper = await testContext(t, { baseURL });
+  await post(secondHelper, 'login', { email: 'employee1_' + suffix + '@example.org', password });
   const secondOffer = 'I can check the links.';
-  assert.equal((await secondHelper.request.post(`/api/help/${requestForGuide.taskId}/offers`, {
-    data: { note: secondOffer },
-  })).ok(), true);
-  await secondHelper.close();
+  await post(secondHelper, `help/${requestForGuide.taskId}/offers`, { note: secondOffer });
 
   await employee.bringToFront();
   await refreshOnFocus(employee);
@@ -1061,7 +1044,7 @@ test('help offers bring both helpers to the desk and keep contribution details p
     .getByRole('button', { name: 'Teklifi kabul et', exact: true });
   await secondAccept.focus();
   const originalAccept = await secondAccept.elementHandle();
-  assert.equal((await owner.request.post('/api/office/layout', { data: { managerDeskCount: 1 } })).ok(), true);
+  await post(owner, 'office/layout', { managerDeskCount: 1 });
   await refreshOnFocus(employee);
   await employee.waitForFunction(button => !button.isConnected, originalAccept);
   assert.equal(await secondAccept.evaluate(button => button === document.activeElement), true,
@@ -1070,8 +1053,9 @@ test('help offers bring both helpers to the desk and keep contribution details p
     .getByRole('button', { name: 'Teklifi kabul et', exact: true }).click();
   await employee.getByText('Kabul edildi', { exact: true }).waitFor();
   await secondAccept.click();
-  assert.equal((await owner.request.post('/api/office/layout', { data: { managerDeskCount: 0 } })).ok(), true);
+  await post(owner, 'office/layout', { managerDeskCount: 0 });
   await helper.bringToFront();
+  await refreshOnFocus(helper);
   await helper.getByRole('listitem').filter({ hasText: 'I can proofread the guide.' })
     .getByText('Accepted', { exact: true }).waitFor();
 
@@ -1109,11 +1093,7 @@ test('help offers bring both helpers to the desk and keep contribution details p
   await ownerDialog.getByRole('button', { name: 'Approve', exact: true }).click();
   await ownerDialog.getByText('Approved', { exact: true }).first().waitFor();
   await ownerDialog.getByRole('button', { name: 'Close', exact: true }).click();
-  await showOffice(owner);
-  const ownerWebGL = await owner.evaluateHandle(() => window.officeWebGLContext);
   await openBoard(owner, 'help');
-  await owner.waitForFunction(context => context.isContextLost(), ownerWebGL);
-  await ownerWebGL.dispose();
   await owner.getByRole('listitem').filter({ hasText: 'I can proofread the guide.' })
     .getByRole('button', { name: 'Verify contribution', exact: true }).click();
   await fillFields(ownerDialog, { 'Contribution points': '3', 'Contribution rationale': 'Found two typos.' });
@@ -1122,6 +1102,7 @@ test('help offers bring both helpers to the desk and keep contribution details p
   await openBoard(owner, 'performance');
   await owner.getByText('Found two typos.', { exact: true }).waitFor();
   await helper.bringToFront();
+  await refreshOnFocus(helper);
   await openBoard(helper, 'performance');
   await helper.getByText('Verified contribution · 3 points', { exact: true }).waitFor();
   assert.equal(await helper.getByText('Found two typos.', { exact: true }).count(), 0);
@@ -1496,6 +1477,7 @@ test('the owner grants and revokes access to text jobs in the selected project',
   await owner.getByRole('button', {name:'Company roster', exact:true}).click();
   await grant.waitFor();
   await employee.bringToFront();
+  await refreshOnFocus(employee);
   await openBoard(employee);
   const shared = employee.getByRole('button', { name:'Other office', exact:true });
   await shared.click();
@@ -1509,20 +1491,11 @@ test('the owner grants and revokes access to text jobs in the selected project',
 });
 
 test('a worktable pickup carries two files together and leaves a colleague’s file waiting', { timeout: 60_000 }, async t => {
-  const browser = await chromium.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-  });
-  t.after(() => browser.close());
-  const owner = await browser.newPage({ baseURL });
-  const worker = await browser.newPage({ baseURL });
+  const owner = await testPage(t, { baseURL });
+  const worker = await testPage(t, { baseURL });
   const suffix = randomBytes(6).toString('hex');
   const password = randomBytes(16).toString('hex');
   const workerLogin = { username: 'pickup_worker_' + suffix, password };
-  async function post(page, path, data) {
-    const response = await page.request.post('/api/' + path, { data });
-    assert.equal(response.ok(), true, path);
-  }
   await post(owner, 'register', { company: 'Pickup office', project: 'Files', name: 'Ada', username: 'pickup_owner_' + suffix, password });
   await post(owner, 'members', { ...workerLogin, name: 'Can' });
   await post(owner, 'members', { username: 'pickup_peer_' + suffix, password, name: 'Ece' });
@@ -1579,12 +1552,7 @@ test('a worktable pickup carries two files together and leaves a colleague’s f
 });
 
 test('the office preview renders avatars after WebGL setup fails', async t => {
-  const browser = await chromium.launch({
-    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
-  });
-  t.after(() => browser.close());
-  const preview = await browser.newPage({ baseURL });
+  const preview = await testPage(t, { baseURL, webgl:true });
   await preview.addInitScript(() => {
     window.setupFailures = 0;
     window.gpuDraws = 0;
