@@ -61,7 +61,9 @@ Follow [SECURITY.md](SECURITY.md) for suspected vulnerabilities.
 
 ## Hand off the work
 
-When working with the private notes, record each approved decision once in `PROJE_KARARLARI.md`, replacing outdated wording and noting the date, scope, previous rule and source. Update `DEVIR.md` when the task, acceptance criteria, verified result or next step changes.
+When I make or revise a decision and the private notes are available, update only the affected entries in `PROJE_KARARLARI.md`. Record each choice once, including agreed details, exceptions and exact wording. Resolve option labels such as “B” to the actual choice. Replace outdated wording and note the date, scope, previous rule and source. Keep unresolved parts in the section for questions awaiting my decision and remove them when settled. Reuse context and consult only the relevant passage if needed. Skip routine rechecks of unchanged decisions.
+
+Update `DEVIR.md` when the task, acceptance criteria, verified result or next step changes.
 
 Review `git status --short` and `git diff --cached` in each affected repository. In my checkout, you may commit agreed work locally after the relevant checks pass. Push to `main` only when I explicitly request it for that task and repository. Never publish without authorization. For pull requests, follow [CONTRIBUTING.md](CONTRIBUTING.md) and review the full diff against the target branch.
 
