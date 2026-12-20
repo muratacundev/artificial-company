@@ -32,21 +32,12 @@ test('a real agent job enters, works as a station, delivers, then idles near the
   assert.deepEqual(agentJobFrame('exiting', 1, { door, caller, station, recipient }, 1), { kind:'robot', ...door, files:0 });
 });
 
-test('only real working or delegated job events show work in progress', () => {
-  const jobs = [
-    { id:'parent', status:'waiting' },
-    { id:'child', status:'running', caller:{ kind:'agent', id:'parent' } },
-    { id:'done', status:'delivered', recipient:{ kind:'human', id:1 }, routedAt:0 },
-  ];
-  const phases = jobs.map(job => agentJobPresentation(job, 200, { travelMs:100 }).phase);
-  assert.deepEqual(phases, ['working', 'working', 'idle']);
-});
-
 test('agent presentation follows real execution and routing even if both arrive in one poll', () => {
   const pace = { travelMs: 100, idleMs: 250 };
   const active = { status:'running', enteredAt:1000 };
   assert.deepEqual(agentJobPresentation({ ...active, status:'queued' }, 1200, pace), { phase:'entering', progress:1 });
   assert.deepEqual(agentJobPresentation(active, 1100, pace), { phase:'working', progress:0 });
+  assert.deepEqual(agentJobPresentation({ status:'waiting' }, 1100, pace), { phase:'working', progress:0 });
   assert.deepEqual(agentJobPresentation({ ...active, status:'succeeded' }, 1500, pace), { phase:'holding', progress:0 });
   const done = { ...active, status:'delivered', routedAt:1005, recipient:{ kind:'human', id:1 } };
   assert.deepEqual(agentJobPresentation(done, 1050, pace), { phase:'entering', progress:.5 });

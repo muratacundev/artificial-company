@@ -196,7 +196,7 @@ Maven refreshes `target/classes/static/assets/` before copying the web build. Ke
 
 ## Run the tests
 
-For full verification on Windows, install the dependencies with `npm.cmd ci` and run `npm.cmd run verify` with Chrome installed. The script builds the app, compares the JAR's web assets with `web/dist/assets/`, runs Java and PostgreSQL tests, checks the office and browser flows, and runs the pilot with separate data. The browser screenshots and database cluster use temporary directories outside the checkout and are removed after testing. No live GitHub account or model call is required.
+For full verification on Windows, install the dependencies with `npm.cmd ci` and run `npm.cmd run verify` with Chrome installed. The script builds the app, compares the JAR's web assets with `web/dist/assets/`, runs Java and PostgreSQL tests, checks the office and browser flows, and runs the pilot with separate data. The temporary database cluster is created outside the checkout and removed after testing. No live GitHub account or model call is required.
 
 For focused checks use these commands.
 

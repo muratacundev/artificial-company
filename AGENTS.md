@@ -36,7 +36,9 @@ Start with the relevant [README](README.md) flow and its tests. Read known files
 
 ## Verify the result
 
-Match local checks to the risk of the change. Use temporary data and simulated integrations. Add a test for changed behavior.
+Match local checks to the risk of the change. Use temporary data and simulated integrations. Verify changed behavior.
+
+Before adding a test, check existing coverage. Use the fastest layer that reliably verifies the behavior. Reserve browser tests for critical user journeys and browser-specific behavior. A manual visual check can suffice for minor styling changes. Weigh runtime and maintenance costs. Simplify, merge or remove redundant tests while preserving coverage of distinct risks.
 
 - For visual changes only, inspect the affected screen and relevant states. For documentation only, review the changed text and any affected links.
 - For a small fix, reproduce the bug with a synthetic fixture and run only the relevant [focused checks](README.md#run-the-tests).

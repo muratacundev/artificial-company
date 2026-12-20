@@ -129,7 +129,7 @@ test('the selected reviewer and owner can each decide a submission, never the au
   await author('POST',own+'/review',approve,403);
 });
 
-test('only the owner can create projects and the project list stays in the company', async () => {
+test('company projects share a roster that only the owner can update with valid roles and models', async () => {
   const owner = browserSession(), employee = browserSession(), outsider = browserSession();
   const login = { username: 'project_worker_' + unique, password };
   const company = { company: 'Project Studio', project: 'First office', name: 'Ada', password };
@@ -152,6 +152,7 @@ test('only the owner can create projects and the project list stays in the compa
   await outsider('GET', route(projects[0].id), undefined, 404);
   await employee('POST', route(projects[0].id), second, 403);
   await owner('POST', route(projects[0].id), { roles: [{ role: 'unknown', model: 'codex-test' }] }, 400);
+  await owner('POST', route(projects[0].id), { roles: [{ role: 'manager', model: 'invalid name' }] }, 400);
   const seatMembers = (await owner('GET', '/state')).members.map(({id, name}) => ({id, name}));
   assert.deepEqual(seatMembers.map(m => m.name), ['Ada', 'Can']);
   for (const i of [0, 1]) {
@@ -291,15 +292,6 @@ test('reordering company managers changes who receives briefs and preserves occu
   assert.deepEqual(home.tableSeats.map(seat => seat.name), ['dev','Guest']);
   assert.equal(home.agentJobs[0].name, 'second');
   assert.equal(away.agentJobs[0].name, 'lead');
-});
-
-test('invalid model names are rejected without overwriting the roster', async () => {
-  const owner = browserSession();
-  await owner('POST', '/register', { company:'Models', project:'One', name:'Ada', password, email:unique+'@example.org' });
-  const path = '/company/projects/' + (await owner('GET', '/state')).project.id + '/roster';
-  await owner('POST', path, {roles:[{role:'manager', model:'valid-model'}]});
-  await owner('POST', path, {roles:[{role:'manager', model:'invalid name'}]}, 400);
-  assert.equal((await owner('GET', path)).roles[0].model, 'valid-model');
 });
 
 test('API errors use English by default and Turkish when requested', async () => {

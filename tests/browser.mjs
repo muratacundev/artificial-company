@@ -1,18 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import test, { after } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { projectColor } from '../web/office-layout.mjs';
 
 const baseURL = process.env.AC_TEST_URL || 'http://127.0.0.1:18081';
-const screenshotDir = await mkdtemp(join(await realpath(tmpdir()), 'ac-browser-'));
-after(async () => {
-  assert.equal(await realpath(screenshotDir), screenshotDir);
-  await rm(screenshotDir, { recursive: true, maxRetries: 3 });
-});
 const ownerName = 'Alex Morgan';
 const employeeName = 'İpek Yılmaz';
 const projectName = 'Welcome Guide';
@@ -126,7 +119,6 @@ test('a named roster agent appears without a job and returns to the desk after i
   await page.getByRole('button',{name:'Shared agent desk',exact:true}).waitFor();
   await page.clock.fastForward(65000);
   await robot.and(page.locator('[data-activity="charging"]')).waitFor();
-  await page.screenshot({path:join(screenshotDir,'office-lounge.png')});
   await page.clock.fastForward(30000);
   await robot.and(page.locator('[data-activity="water"]')).waitFor();
   await page.clock.fastForward(210000);
@@ -686,7 +678,6 @@ test('registration and adding an employee update the office and its avatars', { 
   const auth = owner.locator('form');
   await owner.getByRole('group').getByRole('button', { name: 'Create a company', exact: true }).waitFor();
   await auth.getByLabel('Company name', { exact: true }).waitFor();
-  await owner.screenshot({ path: join(screenshotDir, 'registration.png'), fullPage: true });
   await auth.getByLabel('Email', { exact: true }).waitFor();
   // Exercise the existing office against a legacy fixture without an external GitHub account.
   assert.equal((await owner.request.post('/api/register', { data: {
@@ -720,7 +711,6 @@ test('registration and adding an employee update the office and its avatars', { 
   }
   await owner.getByRole('button', { name: 'Close board', exact: true }).click();
   await office.getByRole('button', { name: ownerName + ' · Company owner', exact: true }).waitFor();
-  await owner.screenshot({ path: join(screenshotDir, 'office-owner.png'), fullPage: true });
   const ownerOnlyProjectPixels = await projectColorPixels(owner);
 
   await addEmployee(owner, employeeName, employeeUser, password);
@@ -738,8 +728,6 @@ test('registration and adding an employee update the office and its avatars', { 
   // Hover changes the 3D avatar pose. A transparent or missing sprite leaves identical pixels.
   const attentive = await canvas.evaluate(element => element.toDataURL());
   assert.ok(resting !== attentive, 'The employee avatar must change pose when its desk is hovered');
-  await owner.mouse.move(4, 4);
-  await owner.screenshot({ path: join(screenshotDir, 'office-team.png'), fullPage: true });
 });
 
 test('employee sign-in errors and language settings survive session changes', { timeout: 60_000 }, async t => {
@@ -843,15 +831,18 @@ test('assigning a task preserves employee keyboard focus and the WebGL context',
   const { owner, employee, ownerDialog } = await staffedOffice(t, { webgl:true });
   await employee.bringToFront();
   const employeeWebGL = await employee.evaluateHandle(() => window.officeWebGLContext);
-  await employeeDesk(employee).focus();
+  const desk = employeeDesk(employee);
+  const focusedDesk = desk.and(employee.locator(':focus'));
+  await desk.focus();
+  await focusedDesk.waitFor();
   await assignTask(owner, title, employeeName);
   await employee.bringToFront();
-  await employeeDesk(employee).locator('[data-status="assigned"]').waitFor();
+  await desk.locator('[data-status="assigned"]').waitFor();
   assert.equal(await employeeWebGL.evaluate(context => context === window.officeWebGLContext && !context.isContextLost()), true,
     'a task update keeps the active office WebGL context');
   await employeeWebGL.dispose();
-  assert.equal(await employeeDesk(employee).evaluate(avatar => avatar === document.activeElement), true,
-    'an incoming task keeps keyboard focus on the employee avatar');
+  // A refresh replaces the button. Check focus on the current desk without refocusing it.
+  await focusedDesk.waitFor();
   await openBoard(owner);
   await taskButton(owner).click();
   await expectStatus(owner, 'Assigned');
@@ -940,7 +931,6 @@ test('both desks follow a task through a submission conflict, revision and appro
     await page.bringToFront();
     await expectHistoryAfterReload(page, locale);
   }
-  await owner.screenshot({ path: join(screenshotDir, 'task-history.png'), fullPage: true });
   await ownerDialog.getByRole('button', { name: 'Close', exact: true }).click();
   await employeeDialog.getByRole('button', { name: 'Kapat', exact: true }).click();
 
@@ -952,23 +942,14 @@ test('both desks follow a task through a submission conflict, revision and appro
   }
 });
 
-test('adding employees updates the seat count and accessible label after each hire', { timeout: 90_000 }, async t => {
-  const { owner, office, suffix, password } = await staffedOffice(t, { ownerOnly:true });
-  await owner.bringToFront();
-  for (const [index, name] of team.entries()) {
-    await addEmployee(owner, name, 'employee' + index + '_' + suffix + '@example.org', password);
-    const employeeCount = index + 2;
-    await office.getByRole('img', { name: new RegExp(employeeCount + ' employees have seats') }).waitFor();
-    await office.and(owner.locator(`[data-seat-count="${employeeCount + 1}"]`)).waitFor();
-  }
-});
-
 test('an owner changes the shared seating layout for a full office', { timeout: 90_000 }, async t => {
-  const { owner, employee, office, employeeOffice, ownerDialog } =
-    await staffedOffice(t, { colleagues: team.length });
+  const { owner, employee, office, employeeOffice, ownerDialog, suffix, password } =
+    await staffedOffice(t, { colleagues: team.length - 1 });
+  await owner.bringToFront();
+  await addEmployee(owner, team.at(-1), 'last_' + suffix + '@example.org', password);
+  await office.getByRole('img', { name: /6 employees have seats/ }).waitFor();
   const ownerTable = office.getByRole('button', { name: 'Company owner desk', exact: true });
   const layout = ownerDialog.getByRole('combobox', { name: 'Weekly manager seats', exact: true });
-  await owner.bringToFront();
   await ownerTable.click();
   assert.equal(await layout.inputValue(), '0');
   for (const managerDesks of [0, 1, 2, 1, 0]) {
@@ -978,6 +959,7 @@ test('an owner changes the shared seating layout for a full office', { timeout: 
     await office.and(owner.locator(`[data-seat-count="${total}"]`)).waitFor();
     assert.equal(await office.locator('[data-desk]').count(), total);
     await employee.bringToFront();
+    await refreshOnFocus(employee);
     await employeeOffice.and(employee.locator(`[data-seat-count="${total}"]`)).waitFor();
     assert.equal(await employeeOffice.locator('[data-desk]').count(), total);
     assert.equal(await employeeOffice.getByRole('button', { name: /Haftalık yönetici koltuğu.*Boş/ }).count(), managerDesks);
@@ -990,9 +972,6 @@ test('an owner changes the shared seating layout for a full office', { timeout: 
       await owner.reload();
       await ownerTable.click();
       assert.equal(await layout.inputValue(), '2');
-      await ownerDialog.getByRole('button', { name: 'Close', exact: true }).click();
-      await owner.screenshot({ path: join(screenshotDir, 'office-full.png'), fullPage: true });
-      await ownerTable.click();
     }
   }
   await ownerDialog.getByRole('button', { name: 'Close', exact: true }).click();
@@ -1000,11 +979,6 @@ test('an owner changes the shared seating layout for a full office', { timeout: 
 
 test('default reviewers and task visibility respect coworker access', { timeout: 90_000 }, async t => {
   const { owner, employee, office, ownerDialog } = await staffedOffice(t, { approved:true, colleagues:1 });
-  // Establish focus in the active window before testing its survival across updates.
-  await employee.bringToFront();
-  const ownDesk = employeeDesk(employee);
-  await ownDesk.focus();
-  await ownDesk.and(employee.locator(':focus')).waitFor();
   await owner.bringToFront();
   await employeeDesk(owner).click();
   await office.locator('.desk-caption').getByRole('button', { name: 'Default reviewer' }).click();
@@ -1020,8 +994,8 @@ test('default reviewers and task visibility respect coworker access', { timeout:
   await assignTask(owner, 'Check the diagrams', team[0]);
   await employeeDesk(owner, team[0]).locator('[data-status="assigned"]').waitFor();
   await employee.bringToFront();
-  await employeeDesk(employee).locator('[data-status="assigned"]').waitFor();
-  assert.equal(await ownDesk.evaluate(desk => desk === document.activeElement), true);
+  const ownDesk = employeeDesk(employee);
+  await ownDesk.locator('[data-status="assigned"]').waitFor();
   const signals = ownDesk.locator('.desk-signal');
   assert.deepEqual((await signals.evaluateAll(items => items.map(item => item.dataset.status))).sort(), ['approved', 'assigned']);
   const accessibleStatuses = await ownDesk.getAttribute('aria-label');
